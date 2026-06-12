@@ -2,6 +2,7 @@
 #include <QDomNamedNodeMap>
 #include <QXmlStreamWriter>
 #include <QElapsedTimer>
+#include <algorithm>
 
 #include "main.h"
 #include "KnowTreeModel.h"
@@ -60,6 +61,18 @@ void KnowTreeModel::initFromXML(QString fileName)
     return;
 
   init(xmlt.getDomModel());
+
+  const BookmarkNormalizationResult normalization=normalizeBookmarks();
+  if(normalization.removedBookmarkCount>0)
+  {
+    qWarning() << "Bookmark limit exceeded while loading database. Removed bookmarks:"
+               << normalization.removedBookmarkCount;
+    showMessageBox(tr("The database contained more than 100 bookmarks. "
+                      "Only the first 100 bookmarks were kept."));
+  }
+
+  if(normalization.changed)
+    save();
 
   m_lastLoadDateTime=QDateTime::currentDateTime();
 }
@@ -456,6 +469,7 @@ QString KnowTreeModel::importBranchFromDirectory(TreeItem *startItem, QString im
   translateImportDomData( *(xmlt.getDomModel()), "node", "id", idNodeTranslate);
   translateImportDomData( *(xmlt.getDomModel()), "record", "id", idRecordTranslate);
   translateImportDomData( *(xmlt.getDomModel()), "record", "dir", dirRecordTranslate);
+  prepareBookmarksForInsert(xmlt.getDomModel(), RecordInsertMode::Import);
 
   // Динамическое создание ветки основной базы дерева на основе DOM-данных
   beginResetModel();
@@ -1170,6 +1184,8 @@ void KnowTreeModel::deleteItemsByModelIndexList(QModelIndexList &selectItems)
         this->deleteOneBranch(selectItems.at(i));
     }
 
+    normalizeBookmarkOrder();
+
     // Закрываются открепляемые окна для удаленных записей
     emit doCloseDetachedWindowByIdSet( deleteResordsId );
 }
@@ -1333,7 +1349,8 @@ QString KnowTreeModel::pasteSubbranchRecurse(TreeItem *item,
     qDebug() << "Add table record "+record.getField("name");
     newitem->recordtableGetTableData()->insertNewRecord(GlobalParameters::AddNewRecordBehavior::ADD_TO_END,
                                                         0,
-                                                        record);
+                                                        record,
+                                                        RecordInsertMode::Copy);
   }
 
   // --------------------
@@ -1399,6 +1416,208 @@ TreeItem *KnowTreeModel::getItemById(const QString &id)
 
     // Запуск поиска и возврат результата
     return getItemByIdRecurse(rootItem, id, 1);
+}
+
+
+QList<BookmarkedRecord> KnowTreeModel::getBookmarkedRecords() const
+{
+    QList<BookmarkedRecord> bookmarks;
+    getBookmarkedRecordsRecurse(rootItem, bookmarks);
+    std::stable_sort(bookmarks.begin(), bookmarks.end(),
+                     [](const BookmarkedRecord &left, const BookmarkedRecord &right)
+    {
+        return left.bookmarkOrder<right.bookmarkOrder;
+    });
+    return bookmarks;
+}
+
+
+bool KnowTreeModel::setBookmark(const QString &recordId, bool enabled)
+{
+    Record *record=getRecord(recordId);
+    if(record==nullptr)
+        return false;
+
+    const bool currentValue=record->getField("bookmark")=="1";
+    if(currentValue==enabled)
+        return false;
+
+    if(enabled)
+    {
+        const int order=getBookmarkedRecords().size();
+        record->setBookmark(true);
+        record->setBookmarkOrder(order);
+    }
+    else
+    {
+        record->setBookmark(false);
+        normalizeBookmarkOrder();
+    }
+
+    return true;
+}
+
+
+bool KnowTreeModel::moveBookmark(const QString &recordId, int direction)
+{
+    if(direction!=1 && direction!=-1)
+        return false;
+
+    const QList<BookmarkedRecord> bookmarks=getBookmarkedRecords();
+    int sourceIndex=-1;
+    for(int i=0; i<bookmarks.size(); ++i)
+        if(bookmarks.at(i).recordId==recordId)
+        {
+            sourceIndex=i;
+            break;
+        }
+
+    const int targetIndex=sourceIndex+direction;
+    if(sourceIndex<0 || targetIndex<0 || targetIndex>=bookmarks.size())
+        return false;
+
+    Record *sourceRecord=getRecord(bookmarks.at(sourceIndex).recordId);
+    Record *targetRecord=getRecord(bookmarks.at(targetIndex).recordId);
+    if(sourceRecord==nullptr || targetRecord==nullptr)
+        return false;
+
+    sourceRecord->setBookmarkOrder(targetIndex);
+    targetRecord->setBookmarkOrder(sourceIndex);
+    normalizeBookmarkOrder();
+    return true;
+}
+
+
+bool KnowTreeModel::normalizeBookmarkOrder()
+{
+    return normalizeBookmarks().changed;
+}
+
+
+KnowTreeModel::BookmarkNormalizationResult KnowTreeModel::normalizeBookmarks()
+{
+    QList<BookmarkedRecord> bookmarks;
+    bool changed=false;
+    collectBookmarksForNormalization(rootItem, bookmarks, changed);
+
+    QList<BookmarkedRecord> orderedBookmarks;
+    QList<BookmarkedRecord> unorderedBookmarks;
+    QSet<int> usedOrders;
+
+    for(const BookmarkedRecord &bookmark : bookmarks)
+    {
+        if(bookmark.bookmarkOrder>=0 && !usedOrders.contains(bookmark.bookmarkOrder))
+        {
+            usedOrders.insert(bookmark.bookmarkOrder);
+            orderedBookmarks.append(bookmark);
+        }
+        else
+        {
+            unorderedBookmarks.append(bookmark);
+        }
+    }
+
+    std::stable_sort(orderedBookmarks.begin(), orderedBookmarks.end(),
+                     [](const BookmarkedRecord &left, const BookmarkedRecord &right)
+    {
+        return left.bookmarkOrder<right.bookmarkOrder;
+    });
+    orderedBookmarks.append(unorderedBookmarks);
+
+    int removedBookmarkCount=0;
+    while(orderedBookmarks.size()>BookmarkLimit)
+    {
+        const BookmarkedRecord bookmark=orderedBookmarks.takeLast();
+        Record *record=getRecord(bookmark.recordId);
+        if(record!=nullptr)
+        {
+            record->setBookmark(false);
+            changed=true;
+            ++removedBookmarkCount;
+        }
+    }
+
+    for(int i=0; i<orderedBookmarks.size(); ++i)
+    {
+        Record *record=getRecord(orderedBookmarks.at(i).recordId);
+        if(record!=nullptr && record->getField("bookmark_order")!=QString::number(i))
+        {
+            record->setBookmarkOrder(i);
+            changed=true;
+        }
+    }
+
+    return {changed, removedBookmarkCount};
+}
+
+
+void KnowTreeModel::prepareBookmarksForInsert(QDomDocument *domModel, RecordInsertMode insertMode)
+{
+    if(insertMode==RecordInsertMode::Move)
+        return;
+
+    QDomNodeList recordNodes=domModel->elementsByTagName("record");
+    for(int i=0; i<recordNodes.count(); ++i)
+    {
+        recordNodes.at(i).toElement().removeAttribute("bookmark");
+        recordNodes.at(i).toElement().removeAttribute("bookmark_order");
+    }
+}
+
+
+void KnowTreeModel::getBookmarkedRecordsRecurse(TreeItem *item, QList<BookmarkedRecord> &bookmarks) const
+{
+    if(item==nullptr)
+        return;
+
+    RecordTableData *table=item->recordtableGetTableData();
+    for(unsigned int i=0; i<table->size(); ++i)
+    {
+        Record *record=table->getRecord(static_cast<int>(i));
+        if(record->getField("bookmark")=="1")
+        {
+            bool orderOk=false;
+            const int order=record->getField("bookmark_order").toInt(&orderOk);
+            bookmarks.append({record->getField("id"), item->getId(),
+                              orderOk && order>=0 ? order : -1});
+        }
+    }
+
+    for(int i=0; i<item->childCount(); ++i)
+        getBookmarkedRecordsRecurse(item->child(i), bookmarks);
+}
+
+
+void KnowTreeModel::collectBookmarksForNormalization(TreeItem *item,
+                                                     QList<BookmarkedRecord> &bookmarks,
+                                                     bool &changed)
+{
+    if(item==nullptr)
+        return;
+
+    RecordTableData *table=item->recordtableGetTableData();
+    for(unsigned int i=0; i<table->size(); ++i)
+    {
+        Record *record=table->getRecord(static_cast<int>(i));
+        if(record->getField("bookmark")!="1")
+        {
+            if(record->isNaturalFieldExists("bookmark") ||
+               record->isNaturalFieldExists("bookmark_order"))
+            {
+                record->setBookmark(false);
+                changed=true;
+            }
+            continue;
+        }
+
+        bool orderOk=false;
+        const int order=record->getField("bookmark_order").toInt(&orderOk);
+        bookmarks.append({record->getField("id"), item->getId(),
+                          orderOk && order>=0 ? order : -1});
+    }
+
+    for(int i=0; i<item->childCount(); ++i)
+        collectBookmarksForNormalization(item->child(i), bookmarks, changed);
 }
 
 

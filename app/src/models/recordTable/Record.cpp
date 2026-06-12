@@ -61,7 +61,13 @@ void Record::setupDataFromDom(QDomElement iDomElement)
     QString name=attcurr.name();
     QString value=attcurr.value();
 
-    this->setNaturalFieldSource(name, value);
+    // Bookmark data read from arbitrary DOM is provisional until model-level validation.
+    if(name=="bookmark")
+      setBookmark(value=="1");
+    else if(name=="bookmark_order")
+      fieldList.insert(name, value);
+    else
+      setNaturalFieldSource(name, value);
 
     // Распечатка считанных данных в консоль
     // qDebug() << "Read record attr " << name << value;
@@ -277,6 +283,12 @@ QString Record::getCalculableField(QString name) const
 
 void Record::setField(const QString &name, const QString &value)
 {
+  if(name=="bookmark" || name=="bookmark_order")
+  {
+    criticalError("Record::setField() can not change bookmark data directly");
+    return;
+  }
+
   // Если имя поля недопустимо (установить значение можно только для натурального поля)
   if(FixedParameters::isRecordFieldNatural(name)==false)
     criticalError("In RecordTableData::setField() unavailable field name "+name+" try set to "+value);
@@ -311,6 +323,30 @@ void Record::setField(const QString &name, const QString &value)
 }
 
 
+void Record::setBookmark(bool enabled)
+{
+  if(enabled)
+    fieldList.insert("bookmark", "1");
+  else
+  {
+    fieldList.remove("bookmark");
+    fieldList.remove("bookmark_order");
+  }
+}
+
+
+void Record::setBookmarkOrder(int order)
+{
+  if(fieldList.value("bookmark")!="1" || order<0)
+  {
+    criticalError("Record::setBookmarkOrder() requires an active bookmark and non-negative order");
+    return;
+  }
+
+  fieldList.insert("bookmark_order", QString::number(order));
+}
+
+
 bool Record::isNaturalFieldExists(const QString &name) const
 {
   return fieldList.contains(name);
@@ -333,6 +369,12 @@ QString Record::getNaturalFieldSource(QString name) const
 
 void Record::setNaturalFieldSource(QString name, QString value)
 {
+  if(name=="bookmark" || name=="bookmark_order")
+  {
+    criticalError("Record::setNaturalFieldSource() can not change bookmark data directly");
+    return;
+  }
+
   // Если имя поля недопустимо
   if(FixedParameters::isRecordFieldNatural(name)==false)
     criticalError("In RecordTableData::setNaturalFieldSource() unavailable field name "+name+" try set to "+value);

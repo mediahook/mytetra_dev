@@ -16,12 +16,22 @@
 class ClipboardBranch;
 class Record;
 class QXmlStreamWriter;
+enum class RecordInsertMode;
+
+struct BookmarkedRecord
+{
+    QString recordId;
+    QString parentNodeId;
+    int bookmarkOrder;
+};
 
 class KnowTreeModel : public TreeModel
 {
     Q_OBJECT
 
 public:
+    enum { BookmarkLimit = 100 };
+
     KnowTreeModel(QObject *parent = nullptr); // KnowTreeModel(const QStringList &headers, QDomDocument domModel, QObject *parent = 0);
     ~KnowTreeModel();
 
@@ -67,6 +77,11 @@ public:
 
     //! Получение ветки с указанным ID (поиск ветки)
     TreeItem *getItemById(const QString &id);
+
+    QList<BookmarkedRecord> getBookmarkedRecords() const;
+    bool setBookmark(const QString &recordId, bool enabled);
+    bool moveBookmark(const QString &recordId, int direction);
+    bool normalizeBookmarkOrder();
 
     //! Возвращает общее количество записей, хранимых в дереве
     int getAllRecordCount(void);
@@ -119,6 +134,12 @@ signals:
     void doCloseDetachedWindowByIdSet( QSet<QString> ids );
 
 private:
+    struct BookmarkNormalizationResult
+    {
+        bool changed;
+        int removedBookmarkCount;
+    };
+
 
     QString m_xmlFileName;
 
@@ -157,6 +178,12 @@ private:
                                   ClipboardBranch *subbranch);
 
     TreeItem *getItemByIdRecurse(TreeItem *item, const QString &id, int mode);
+    void getBookmarkedRecordsRecurse(TreeItem *item, QList<BookmarkedRecord> &bookmarks) const;
+    void collectBookmarksForNormalization(TreeItem *item,
+                                          QList<BookmarkedRecord> &bookmarks,
+                                          bool &changed);
+    BookmarkNormalizationResult normalizeBookmarks();
+    void prepareBookmarksForInsert(QDomDocument *domModel, RecordInsertMode insertMode);
 
     bool isContainsCryptBranchesRecurse(TreeItem *item, int mode);
 
